@@ -1,0 +1,78 @@
+schema_version: 2
+manifest_role: submitted-input
+profile: standalone
+app_id: io.github.nimiplatform.syncthing
+public_slug: syncthing
+carriers:
+  - managed-web
+  - web
+routing_mode: spa
+surface_tone: auto
+access_mode: guest-preview
+locales:
+  en:
+    display_name: Syncthing
+    summary: Decentralized P2P sync console with interactive SVG mesh topology, real .stignore pattern evaluator, .sync-conflict diff resolver, config.xml portability, mesh health integration, and an on-demand AI Sync Architect.
+  zh:
+    display_name: Syncthing 去中心化同步控制台
+    summary: 去中心化 P2P 同步控制台，内置交互式 SVG 设备网格拓扑、真实 .stignore 规则评测器、.sync-conflict 并排差异解决器、config.xml 导入导出、网格健康集成与按需 AI 同步架构师。
+app_access:
+  - runtime.consume
+  - integration.provide
+ai_slots:
+  - slot_id: sync_architect
+    capability_contract: text.generate
+    label: AI Sync Diagnostics & .stignore Architect
+    description: Diagnoses folder sync topology and conflict risks on demand and generates ready-to-apply Syncthing folder profiles and .stignore rulesets.
+    required: false
+remote_access:
+  mode: direct
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: dist/renderer
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: dist-web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4528
+  web:
+    command: pnpm run dev:web
+    local_port: 4528
+safety_profile:
+  intended_audience: general
+  content_descriptors: []
+  ai:
+    direct_interaction: true
+    interaction_notice: present
+    risk_features: []
+    subject_notice: not-applicable
+    outputs:
+      - modality: text
+        exposure: exportable
+        publication_control: not-applicable
+        in_product_notice: present
+        export_visible_marking: absent
+        machine_readable_marking: absent
+  data_practices:
+    publisher_direct_external_network: false
+    telemetry: []
+    third_party_account: none
+    user_content_sharing: none
+    commercial_features: []
+    sensitive_data_categories: []
+  high_impact_decision_uses: []
+metadata:
+  icon: assets/icon.png
+  author: The Syncthing Authors (syncthing/syncthing); Nimi adaptation contributors
+  homepage_url: https://github.com/nimiplatform/syncthing
+  support_url: https://github.com/nimiplatform/syncthing/issues

@@ -1,0 +1,51 @@
+{
+  "name": "syncthing",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MPL-2.0",
+  "description": "Syncthing — Decentralized P2P Sync Console, real .stignore pattern evaluator, .sync-conflict side-by-side diff resolver, config.xml portability, and on-demand AI Sync Diagnostics & .stignore Architect.",
+  "author": "The Syncthing Authors (syncthing/syncthing); Nimi adaptation contributors",
+  "homepage": "https://github.com/nimiplatform/syncthing",
+  "packageManager": "pnpm@10.34.9",
+  "scripts": {
+    "dev": "nimi-app dev --shell electron",
+    "dev:shell": "nimi-app dev",
+    "dev:renderer": "node ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4528 --strictPort",
+    "dev:web": "node ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4528 --strictPort",
+    "build": "vite build --base=./",
+    "build:web": "vite build --mode web --base=/",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:app": "vitest run",
+    "sync": "nimi-app sync",
+    "check": "nimi-app check",
+    "pack": "nimi-app pack"
+  },
+  "dependencies": {
+    "@nimiplatform/app-shell": "^0.26.0",
+    "@nimiplatform/sdk": "^0.26.0",
+    "lucide-react": "^0.487.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/nimi-coding": "^0.7.1",
+    "@tailwindcss/vite": "^4.1.14",
+    "@testing-library/dom": "^10.4.0",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.3.0",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.3.4",
+    "jsdom": "^25.0.1",
+    "tailwindcss": "^4.1.14",
+    "typescript": "^5.7.3",
+    "vite": "^6.4.6",
+    "vitest": "^3.1.1"
+  }
+}
