@@ -1,51 +1,58 @@
 {
   "name": "syncthing",
-  "version": "0.1.0",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "license": "MPL-2.0",
-  "description": "Syncthing — Decentralized P2P Sync Console, real .stignore pattern evaluator, .sync-conflict side-by-side diff resolver, config.xml portability, and on-demand AI Sync Diagnostics & .stignore Architect.",
+  "description": "Syncthing — Decentralized P2P continuous file synchronization engine (real pure-Go + SQLite daemon and embedded Web GUI) with on-demand Nimi AI Sync Diagnostics & .stignore Generator and live sync integration.",
   "author": "The Syncthing Authors (syncthing/syncthing); Nimi adaptation contributors",
   "homepage": "https://github.com/nimiplatform/syncthing",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nimiplatform/syncthing.git"
+  },
+  "bugs": {
+    "url": "https://github.com/nimiplatform/syncthing/issues"
+  },
   "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=24.24.0 <25.0.0"
+  },
+  "main": "dist-electron/main.js",
   "scripts": {
     "dev": "nimi-app dev --shell electron",
     "dev:shell": "nimi-app dev",
+    "dev:electron": "nimi-app dev --shell electron",
     "dev:renderer": "node ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4528 --strictPort",
-    "dev:web": "node ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4528 --strictPort",
-    "build": "vite build --base=./",
-    "build:web": "vite build --mode web --base=/",
-    "preview": "vite preview",
-    "typecheck": "tsc --noEmit",
+    "build": "node ./node_modules/vite/bin/vite.js build",
+    "build:backend": "node scripts/build-go-backend.mjs",
+    "build:electron": "node ./node_modules/typescript/bin/tsc -p tsconfig.electron.json && node scripts/bundle-electron-preload.mjs && node scripts/build-go-backend.mjs",
+    "build:electron:production": "node scripts/clean-electron-production.mjs && corepack pnpm run build && corepack pnpm run build:electron && node scripts/package-electron-production.mjs",
+    "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit && node ./node_modules/typescript/bin/tsc -p tsconfig.electron.json --noEmit",
     "test": "vitest run",
     "test:app": "vitest run",
     "sync": "nimi-app sync",
     "check": "nimi-app check",
-    "pack": "nimi-app pack"
+    "pack": "nimi-app pack",
+    "postinstall": "install-electron --no"
   },
   "dependencies": {
     "@nimiplatform/app-shell": "^0.26.0",
-    "@nimiplatform/sdk": "^0.26.0",
-    "lucide-react": "^0.487.0",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "@nimiplatform/kit": "^0.26.0",
+    "@nimiplatform/sdk": "^0.26.0"
   },
   "devDependencies": {
+    "@electron/packager": "^20.3.0",
     "@nimiplatform/app-tools": "^0.17.0",
-    "@nimiplatform/nimi-coding": "^0.7.1",
-    "@tailwindcss/vite": "^4.1.14",
-    "@testing-library/dom": "^10.4.0",
-    "@testing-library/jest-dom": "^6.6.3",
-    "@testing-library/react": "^16.3.0",
-    "@testing-library/user-event": "^14.6.1",
-    "@types/node": "^22.10.0",
-    "@types/react": "^19.1.2",
-    "@types/react-dom": "^19.1.2",
-    "@vitejs/plugin-react": "^4.3.4",
-    "jsdom": "^25.0.1",
-    "tailwindcss": "^4.1.14",
-    "typescript": "^5.7.3",
-    "vite": "^6.4.6",
-    "vitest": "^3.1.1"
+    "@nimiplatform/nimi-coding": "0.7.1",
+    "@types/node": "^24.19.2",
+    "electron": "45.7.0",
+    "esbuild": "^0.28.2",
+    "happy-dom": "^17.4.4",
+    "pngjs": "^7.0.0",
+    "typescript": "^5.9.2",
+    "vite": "^8.3.8",
+    "vitest": "^4.1.12",
+    "yaml": "^2.9.1"
   }
 }

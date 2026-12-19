@@ -4,50 +4,51 @@ profile: standalone
 app_id: io.github.nimiplatform.syncthing
 public_slug: syncthing
 carriers:
-  - managed-web
-  - web
-routing_mode: spa
+  - native
 surface_tone: auto
 access_mode: guest-preview
 locales:
   en:
     display_name: Syncthing
-    summary: Decentralized P2P sync console with interactive SVG mesh topology, real .stignore pattern evaluator, .sync-conflict diff resolver, config.xml portability, mesh health integration, and an on-demand AI Sync Architect.
+    summary: Decentralized P2P continuous file synchronization powered by the real embedded pure-Go and SQLite Syncthing engine and Web GUI, with on-demand Nimi AI Sync Diagnostics, .stignore Generator, and live folder sync integration.
   zh:
-    display_name: Syncthing 去中心化同步控制台
-    summary: 去中心化 P2P 同步控制台，内置交互式 SVG 设备网格拓扑、真实 .stignore 规则评测器、.sync-conflict 并排差异解决器、config.xml 导入导出、网格健康集成与按需 AI 同步架构师。
+    display_name: Syncthing 去中心化文件同步
+    summary: 去中心化点对点持续文件同步应用，内置原版纯 Go 与 SQLite Syncthing 同步引擎和 Web 管理界面，按需提供 Nimi AI 同步诊断、.stignore 规则生成器与实时文件夹同步集成。
 app_access:
   - runtime.consume
   - integration.provide
 ai_slots:
   - slot_id: sync_architect
     capability_contract: text.generate
-    label: AI Sync Diagnostics & .stignore Architect
-    description: Diagnoses folder sync topology and conflict risks on demand and generates ready-to-apply Syncthing folder profiles and .stignore rulesets.
+    label: AI Sync Diagnostics & .stignore Generator
+    description: Analyzes live Syncthing daemon status, folder sync states, peer connections, and system errors on demand, and drafts authentic .stignore rulesets that can be applied directly to configured folders.
     required: false
-remote_access:
-  mode: direct
 storage_policy:
-  kind: nimi-mediated-default
-build:
-  output_dir: dist/renderer
-  build_command: pnpm run build
-  test_command: pnpm run test:app
-  targets:
-    desktop-universal:
-      payload_path: dist/renderer
-      runtime_entry: payload/index.html
-      build_command: pnpm run build
-    web:
-      payload_path: dist-web
-      runtime_entry: payload/index.html
-      build_command: pnpm run build:web
+  kind: app-owned-os-storage
+  os_storage_disclosure:
+    - path_pattern: Electron userData in the local OS user / Nimi host installation profile (syncthing-home/config.xml, cert.pem, key.pem, index-v2/)
+      purpose: Machine-local Syncthing XML configuration, TLS device identity keypair, and SQLite block index database (not isolated per Nimi account)
+      expected_size_band: A few MB to hundreds of MB depending on number of synced files and database history
+    - path_pattern: User-selected local sync folders configured inside Syncthing
+      purpose: User files, .stfolder markers, .stignore patterns, and optional .stversions backups synchronized directly with paired peer devices
+      expected_size_band: Depends on user synchronized folders
 local_development:
   electron:
     renderer_origin: http://127.0.0.1:4528
-  web:
-    command: pnpm run dev:web
-    local_port: 4528
+    host_source_directory: src-electron
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build:electron:production
+  test_command: pnpm run test:app
+  targets:
+    windows-x86_64:
+      payload_path: dist-electron-package/syncthing-nimi-shell-win32-x64
+      runtime_entry: payload/syncthing-nimi-shell.exe
+      build_command: pnpm run build:electron:production
+    macos-aarch64:
+      payload_path: dist-electron-package/syncthing-nimi-shell-darwin-arm64
+      runtime_entry: payload/syncthing-nimi-shell.app/Contents/MacOS/syncthing-nimi-shell
+      build_command: pnpm run build:electron:production
 safety_profile:
   intended_audience: general
   content_descriptors: []
@@ -64,10 +65,10 @@ safety_profile:
         export_visible_marking: absent
         machine_readable_marking: absent
   data_practices:
-    publisher_direct_external_network: false
+    publisher_direct_external_network: true
     telemetry: []
     third_party_account: none
-    user_content_sharing: none
+    user_content_sharing: private
     commercial_features: []
     sensitive_data_categories: []
   high_impact_decision_uses: []

@@ -1,43 +1,44 @@
-# Syncthing — Decentralized P2P Sync Console & `.stignore` Workbench
+# Syncthing
 
-Syncthing is a local-first peer-to-peer synchronization console, authentic `.stignore` pattern evaluator, and `.sync-conflict` diff resolver modeled on the open-source Syncthing architecture. Inspect your device mesh topology, test complex ignore rules before deploying them to live devices, resolve sync conflicts line by line, export authentic `config.xml` files, and optionally design tailored folder profiles with the on-demand AI Sync Diagnostics & `.stignore` Architect.
+Syncthing is a decentralized, continuous peer-to-peer file synchronization application powered by the real embedded pure-Go and SQLite (`modernc.org/sqlite`) Syncthing v2.2.0 engine and its upstream Web GUI. Synchronize folders directly across your own devices over encrypted TLS 1.3 QUIC/TCP connections without a central cloud server, expose live sync state to authorized Nimi apps, and optionally invoke the on-demand Nimi **Sync Assistant** for live diagnostics and `.stignore` generation.
 
 ## First Steps
 
-1. **Inspect the P2P Mesh Topology — 100% offline** — Syncthing opens straight into a working local mesh featuring your local **Desktop Workstation** (with a valid Luhn-32 Base32 Device ID) connected to **ThinkPad X1**, **Home NAS Vault**, and **Pixel Phone** over QUIC/TCP TLS 1.3 links, plus four pre-configured folders (**Obsidian Notes**, **KeePassXC Vault**, **Family Photos**, and **Projects Archive**). No sign-in or server is required.
-2. **Manage Folders, Devices & `config.xml`** — Click any peer node in the SVG mesh to inspect transport latency, throughput, and shared folders, or pause/resume and trigger rescans on any folder. Add new folders or devices (with real Syncthing Luhn-32 Device ID check-digit validation), and export or import standard Syncthing `config.xml` or JSON cluster snapshots.
-3. **Evaluate `.stignore` Rules Live** — Open **`.stignore` Evaluator** to edit per-folder ignore files using authentic Syncthing syntax: `(?d)` deletable, `(?i)` case-insensitive, `!` negation, `**` recursive globs, `/root`-anchored patterns, `#escape=`, and `//` comments. Test any file path and inspect the exact winning rule line and step-by-step evaluation trace.
-4. **Resolve Sync Conflicts Side by Side** — Switch to **Conflict Resolver** to review `.sync-conflict-YYYYMMDD-HHMMSS-DEVICEID` files with line-by-line side-by-side diffs, then click **Keep Local**, **Accept Remote**, or **Merge & Resolve**.
+1. **Launch into the Real Syncthing Web GUI** — Syncthing starts an embedded local daemon automatically inside your Nimi host profile (`syncthing-home/`) with its own generated TLS device identity and SQLite index database. No Nimi sign-in or external account is required.
+2. **Add Local Folders & Pair Devices** — Use **Add Folder** in the Syncthing Web GUI to select any local directory to sync, and exchange Device IDs via **Actions → Show ID** and **Add Remote Device** to connect peers on your LAN or over the internet.
+3. **Inspect Live Diagnostics or Draft `.stignore` Rules on Demand** — Click **Sync Assistant** in the bottom-right corner whenever you want AI assistance grounded in your running Syncthing daemon.
 
-## On-Demand AI Sync Diagnostics & `.stignore` Architect (Nimi Runtime)
+## On-Demand AI Sync Assistant (Nimi Runtime)
 
-Click **AI Architect** in the top bar whenever you want AI help diagnosing a cluster layout or drafting a new folder profile and `.stignore` ruleset:
+The floating **Sync Assistant** drawer uses the optional `sync_architect` (`text.generate`) model slot strictly when you click **Diagnose Live Sync** or **Generate `.stignore`**:
 
-- Uses the optional `sync_architect` (`text.generate`) model slot, selectable via the model pill inside the drawer.
-- Generates a structured folder profile, versioning recommendation, conflict-risk diagnosis, and validated `.stignore` rules.
-- Click **Apply Sync Folder / `.stignore` Profile** to save the generated folder directly into your local cluster workspace.
+- **Sync Diagnostics**: Reads live data from Syncthing's local REST API (`/rest/system/status`, `/rest/system/connections`, `/rest/config/folders`, `/rest/db/status`, and `/rest/system/error`) and summarizes folder health, out-of-sync files, peer status, and concrete remediation steps.
+- **`.stignore` Generator**: Drafts authentic Syncthing ignore patterns (`//` comments, `(?d)` deletable caches, `(?i)` case-insensitive rules, `!` negations before broad globs) tailored to a selected folder or preset, lets you edit the draft, and applies it directly via `/rest/db/ignores` followed by a folder rescan.
 
-If Nimi is not connected or no model is configured for `sync_architect`, requesting generation opens Nimi Center to guide connection or model selection while leaving all local folders, devices, `.stignore` rules, and conflict resolutions intact.
+If Nimi Runtime is disconnected or no model is selected for `sync_architect`, requesting generation opens Nimi Center to connect or pick a model while leaving your running Syncthing daemon, folders, and local drafts untouched.
 
-## Cross-App Mesh Integration
+## Cross-App Folder Sync Integration
 
-When connected to Nimi Runtime, Syncthing passively exposes the read-only integration `io.github.nimiplatform.syncthing.mesh.v1` with two operations:
+When connected to Nimi Runtime, Syncthing passively registers the Nimi Integration `io.github.nimiplatform.syncthing.sync.v1` backed directly by the live local Syncthing REST API:
 
-- `mesh.get_health` — Summarizes local device identity, peer connectivity, folder counts, unresolved conflict count, and aggregate transfer rates.
-- `mesh.list_folders` — Lists configured sync folders with sync state, versioning policy, shared peer count, and active `.stignore` rule count.
+- `sync.list_folders` (read) — Returns your local Device ID, daemon version, and live sync state/counts for all configured folders.
+- `sync.folder_status` (read) — Returns detailed `/rest/db/status` metrics and active `.stignore` rule count for a single folder ID.
+- `sync.trigger_rescan` (write) — Triggers a live `/rest/db/scan` on all folders or a specific configured folder and optional subpath.
 
-## Data Handling & Storage
+## Data Handling, Storage & Networking
 
-- All devices, folders, `.stignore` rules, test paths, and conflict resolutions are stored locally in your browser (`localStorage`).
-- Syncthing makes zero direct external network requests and sends zero telemetry. Only explicit, user-triggered invocations of **AI Architect** send your prompt and cluster summary to your configured Nimi Runtime model slot.
+- **App-owned OS storage**: Syncthing stores its XML configuration (`config.xml`), TLS device keypair (`cert.pem`, `key.pem`), and SQLite block index database (`index-v2/`) inside `syncthing-home/` in your Nimi-assigned Electron `userData` directory on this computer, alongside whatever local folders you configure to sync. This storage is machine-local and **not** isolated per Nimi account.
+- **Account sign-out behavior**: Signing out of or switching a Nimi account resets only the renderer's Nimi AI and Integration session (`io.github.nimiplatform.syncthing.sync.v1`); your local `syncthing-home/` configuration, device identity, SQLite index, and synced folders remain intact on this PC.
+- **P2P & LAN/WAN networking**: The embedded Syncthing GUI and REST API bind strictly to loopback (`127.0.0.1` on an ephemeral port with a host-managed API key). Syncthing's file synchronization protocol uses direct P2P/LAN discovery and, unless disabled in Syncthing settings, upstream Syncthing global discovery, NAT traversal, and relay servers to connect your explicitly paired peer devices.
+- **AI privacy**: Only explicit, user-triggered clicks in **Sync Assistant** send your prompt and compact folder/status metadata (never synced file contents) to your chosen Nimi Runtime text model.
 
-## Limitations
+## Limitations & Process Lifecycle
 
-- This standalone local-first web console models Syncthing configuration, `.stignore` evaluation, `config.xml` portability, and conflict diff resolution inside the browser; it does not run the native Go background daemon or directly read/write host filesystem directories over live BEP sockets.
-- `#include` directives in `.stignore` are parsed and flagged as informational entries because the web sandbox cannot read external files from disk.
+- **Active window lifecycle**: The embedded Syncthing daemon runs while the Syncthing application window is open. Closing the application cleanly requests `/rest/system/shutdown` and stops the `syncthing` process so no background daemon remains running after close.
+- Automatic self-upgrades inside the embedded binary are disabled (`noupgrade`); updates are delivered through the Nimi App package.
 
 ## Help & Upstream Project
 
-- Syncthing Nimi adaptation & issue tracker: https://github.com/nimiplatform/syncthing/issues
+- Nimi adaptation repository & issue tracker: https://github.com/nimiplatform/syncthing/issues
 - Upstream Syncthing project (MPL-2.0 License): https://github.com/syncthing/syncthing
-- Official Syncthing documentation & `.stignore` specification: https://docs.syncthing.net/users/ignoring.html
+- Official Syncthing documentation & `.stignore` reference: https://docs.syncthing.net/
