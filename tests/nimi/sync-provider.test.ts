@@ -110,6 +110,8 @@ describe('Syncthing Nimi Integration provider (io.github.nimiplatform.syncthing.
 
     const identityAbort = new AbortController();
     const initialSnap: NimiAppSessionSnapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: {
         status: 'signed-in',
         user: { displayName: 'Alice' },
@@ -119,8 +121,8 @@ describe('Syncthing Nimi Integration provider (io.github.nimiplatform.syncthing.
       runtime: { status: 'connected', scope: scope1 },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: null,
+      revoked: false,
+      view: { viewKey: scope1.viewKey, scope: scope1 },
     };
 
     const shellTarget = Object.assign(new EventTarget(), {
@@ -136,10 +138,12 @@ describe('Syncthing Nimi Integration provider (io.github.nimiplatform.syncthing.
     await new Promise((resolve) => setTimeout(resolve, 15));
     expect(registerProvider).toHaveBeenCalledTimes(1);
 
-    // Emit revocation via pendingRevocation on nimi:state-change
+    // A state-change alone must close the private provider.
     const revokedSnap: NimiAppSessionSnapshot = {
       ...initialSnap,
-      pendingRevocation: true,
+      revoked: true,
+      view: null,
+      runtime: { status: 'unavailable' },
     };
     shellTarget.snapshot = revokedSnap;
     shellTarget.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot: revokedSnap } }));
@@ -150,12 +154,14 @@ describe('Syncthing Nimi Integration provider (io.github.nimiplatform.syncthing.
 
     // Non-explicit signed-out MUST preserve revocation latch and never re-register.
     const unexpectedSignedOut: NimiAppSessionSnapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: { status: 'signed-out' },
       runtime: { status: 'disconnected' },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: null,
+      revoked: true,
+      view: null,
     };
     shellTarget.snapshot = unexpectedSignedOut;
     shellTarget.scope = null;

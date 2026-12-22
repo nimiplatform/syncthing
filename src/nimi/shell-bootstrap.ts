@@ -5,12 +5,8 @@ export const SYNCTHING_APP_ID = 'io.github.nimiplatform.syncthing';
 export {
   attachSyncthingScopeLifecycle,
   createSyncthingScopeLifecycleController,
-  isNimiRevocationReasonCode,
-  NIMI_REVOCATION_REASON_CODES,
-  resolveUnifiedNimiViewKey,
   type NimiRevokedDetail,
   type NimiScopeChangeDetail,
-  type NimiStateChangeDetail,
   type SyncthingScopeLifecycleController,
   type SyncthingScopeLifecycleHandlers,
   type SyncthingScopeLifecyclePhase,
