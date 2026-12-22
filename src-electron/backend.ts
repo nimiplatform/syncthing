@@ -94,6 +94,17 @@ export interface SyncthingConfigDevice {
   readonly introducer?: boolean;
 }
 
+export interface SyncthingConfigOptions {
+  readonly listenAddresses?: readonly string[];
+  readonly globalAnnounceEnabled?: boolean;
+  readonly localAnnounceEnabled?: boolean;
+  readonly relaysEnabled?: boolean;
+  readonly natEnabled?: boolean;
+  readonly urAccepted?: number;
+  readonly crashReportingEnabled?: boolean;
+  readonly autoUpgradeIntervalH?: number;
+}
+
 export interface SyncthingConnectionEntry {
   readonly address?: string;
   readonly type?: string;
@@ -348,6 +359,7 @@ export class SyncthingBackend {
   private readonly startupTimeoutMs: number;
   private ready: Promise<SyncthingDaemonInfo>;
   private activeInfo?: SyncthingDaemonInfo;
+  private stopPromise?: Promise<void>;
 
   constructor(
     private readonly appRoot: string,
@@ -567,6 +579,10 @@ export class SyncthingBackend {
     return Array.isArray(devices) ? devices : [];
   }
 
+  async getConfigOptions(): Promise<SyncthingConfigOptions> {
+    return this.requestRestJson<SyncthingConfigOptions>('/rest/config/options');
+  }
+
   async upsertConfigFolder(folder: Record<string, unknown>): Promise<void> {
     const response = await this.requestRest('/rest/config/folders', {
       method: 'POST',
@@ -575,6 +591,21 @@ export class SyncthingBackend {
     if (!response.ok) {
       const text = await response.text().catch(() => '');
       throw new Error(`Syncthing folder configuration failed (${response.status}): ${text.trim()}`);
+    }
+  }
+
+  async setFolderPaused(folderId: string, paused: boolean): Promise<void> {
+    const normalizedId = folderId.trim();
+    if (!normalizedId) {
+      throw new Error('Syncthing folder ID is required to change pause state.');
+    }
+    const response = await this.requestRest(`/rest/config/folders/${encodeURIComponent(normalizedId)}`, {
+      method: 'PATCH',
+      body: { paused },
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new Error(`Syncthing folder pause update failed (${response.status}): ${text.trim()}`);
     }
   }
 
@@ -756,6 +787,10 @@ export class SyncthingBackend {
   }
 
   async stopAsync(): Promise<void> {
+    if (this.stopPromise) {
+      return this.stopPromise;
+    }
+
     const child = this.child;
     const info = this.activeInfo;
     if (!this.lifetime.signal.aborted) {
@@ -768,44 +803,48 @@ export class SyncthingBackend {
       return;
     }
 
-    const waitForExit = (timeoutMs: number): Promise<boolean> =>
-      new Promise<boolean>((resolve) => {
-        if (child.exitCode !== null) {
-          resolve(true);
+    this.stopPromise = (async () => {
+      const waitForExit = (timeoutMs: number): Promise<boolean> =>
+        new Promise<boolean>((resolve) => {
+          if (child.exitCode !== null) {
+            resolve(true);
+            return;
+          }
+          const timer = setTimeout(() => {
+            child.off('exit', onExit);
+            resolve(child.exitCode !== null);
+          }, timeoutMs);
+          const onExit = () => {
+            clearTimeout(timer);
+            resolve(true);
+          };
+          child.once('exit', onExit);
+        });
+
+      // Request graceful shutdown via Syncthing REST API first so SQLite WAL and
+      // config.xml flush cleanly on Windows as well as POSIX platforms.
+      if (info?.guiUrl) {
+        try {
+          await fetch(`${info.guiUrl}/rest/system/shutdown`, {
+            method: 'POST',
+            headers: { 'X-API-Key': this.apiKey },
+            signal: AbortSignal.timeout(2_000),
+          });
+        } catch {
+          // Ignore transport errors during shutdown; fall through to wait/kill.
+        }
+        const exitedGracefully = await waitForExit(3_500);
+        if (exitedGracefully) {
           return;
         }
-        const timer = setTimeout(() => {
-          child.off('exit', onExit);
-          resolve(child.exitCode !== null);
-        }, timeoutMs);
-        const onExit = () => {
-          clearTimeout(timer);
-          resolve(true);
-        };
-        child.once('exit', onExit);
-      });
-
-    // Request graceful shutdown via Syncthing REST API first so SQLite WAL and
-    // config.xml flush cleanly on Windows as well as POSIX platforms.
-    if (info?.guiUrl) {
-      try {
-        await fetch(`${info.guiUrl}/rest/system/shutdown`, {
-          method: 'POST',
-          headers: { 'X-API-Key': this.apiKey },
-          signal: AbortSignal.timeout(2_000),
-        });
-      } catch {
-        // Ignore transport errors during shutdown; fall through to wait/kill.
       }
-      const exitedGracefully = await waitForExit(3_500);
-      if (exitedGracefully) {
-        return;
-      }
-    }
 
-    if (!child.killed && child.exitCode === null) {
-      child.kill();
-    }
-    await waitForExit(2_500);
+      if (!child.killed && child.exitCode === null) {
+        child.kill();
+      }
+      await waitForExit(2_500);
+    })();
+
+    return this.stopPromise;
   }
 }

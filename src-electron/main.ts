@@ -7,6 +7,7 @@ import {
   shouldProxyToSyncthingGui,
   SyncthingBackend,
 } from './backend.js';
+import { SyncthingSessionController } from './session-lifecycle.js';
 import {
   dispatchSyncIntegrationOperation,
   SyncthingSyncCompanion,
@@ -55,10 +56,15 @@ const developmentRendererUrl = readDevelopmentRendererUrl();
 const rendererUrl = developmentRendererUrl || productionRendererUrl;
 const allowedRendererUrls = [rendererUrl];
 
-let resettingRenderer = false;
-let quitting = false;
-let backend: SyncthingBackend | undefined;
-let syncCompanion: SyncthingSyncCompanion | undefined;
+const sessionController = new SyncthingSessionController<SyncthingBackend, SyncthingSyncCompanion>({
+  createBackend: () => new SyncthingBackend(appRoot, app.getPath('userData'), IS_PRODUCTION_BUNDLE),
+  createCompanion: (activeBackend) => new SyncthingSyncCompanion(activeBackend),
+  getAllWindows: () => BrowserWindow.getAllWindows(),
+  createMainWindow: () => createMainWindow(),
+  logError: (message) => {
+    process.stderr.write(`${message}\n`);
+  },
+});
 
 app.setName('Syncthing');
 if (process.platform === 'win32') {
@@ -109,60 +115,53 @@ void app.whenReady().then(async () => {
     app.dock?.setIcon(windowIcon);
   }
 
-  backend = new SyncthingBackend(appRoot, app.getPath('userData'), IS_PRODUCTION_BUNDLE);
-  syncCompanion = new SyncthingSyncCompanion(backend);
-
-  try {
-    await backend.waitForReady();
-  } catch (error) {
-    process.stderr.write(`[syncthing-backend] ${error instanceof Error ? error.message : String(error)}\n`);
-  }
-
   registerNimiElectronAppBridge({
     chromeHost,
     appId: APP_ID,
     allowedRendererUrls,
     assetMediaPlatform: { protocol, webRequest: session.defaultSession.webRequest, webContents },
     ipcMain,
-    onSessionInvalidated: resetAccountScopedRenderer,
+    onSessionInvalidated: (cause) => {
+      sessionController.handleSessionInvalidated(cause);
+    },
   });
 
   ipcMain.handle('syncthing:get-daemon-info', async (event) => {
     assertAllowedIpcSender(event);
-    if (!backend) {
-      throw new Error('Syncthing daemon is not running.');
-    }
-    return backend.waitForReady();
+    const activeBackend = await sessionController.ensureBackend();
+    return activeBackend.waitForReady();
   });
 
   ipcMain.handle('syncthing:get-diagnostics', async (event) => {
     assertAllowedIpcSender(event);
-    if (!backend) {
+    const activeBackend = sessionController.getBackend();
+    if (!activeBackend) {
       throw new Error('Syncthing daemon is not running.');
     }
-    return backend.getDiagnosticsSnapshot();
+    return activeBackend.getDiagnosticsSnapshot();
   });
 
   ipcMain.handle(
     'syncthing:apply-ignores',
     async (event, payload: { folderId?: unknown; ignoreLines?: unknown }) => {
       assertAllowedIpcSender(event);
-      if (!backend) {
+      const activeBackend = sessionController.getBackend();
+      if (!activeBackend) {
         throw new Error('Syncthing daemon is not running.');
       }
       const folderId = typeof payload?.folderId === 'string' ? payload.folderId.trim() : '';
       if (!folderId) {
         throw new Error('Folder ID is required.');
       }
-      const folders = await backend.getConfigFolders();
+      const folders = await activeBackend.getConfigFolders();
       if (!folders.some((item) => item.id === folderId)) {
         throw new Error('Selected Syncthing folder does not exist.');
       }
       const ignoreLines = Array.isArray(payload?.ignoreLines)
         ? payload.ignoreLines.filter((line): line is string => typeof line === 'string')
         : [];
-      const saved = await backend.setDbIgnores(folderId, ignoreLines);
-      await backend.triggerDbScan(folderId).catch(() => undefined);
+      const saved = await activeBackend.setDbIgnores(folderId, ignoreLines);
+      await activeBackend.triggerDbScan(folderId).catch(() => undefined);
       return {
         ok: true,
         folderId,
@@ -173,21 +172,23 @@ void app.whenReady().then(async () => {
 
   ipcMain.handle('syncthing:trigger-rescan', async (event, payload: { folderId?: unknown }) => {
     assertAllowedIpcSender(event);
-    if (!syncCompanion) {
+    const activeCompanion = sessionController.getSyncCompanion();
+    if (!activeCompanion) {
       throw new Error('Syncthing daemon is not running.');
     }
     const folderId = typeof payload?.folderId === 'string' && payload.folderId.trim()
       ? payload.folderId.trim()
       : undefined;
-    return syncCompanion.triggerRescan(folderId);
+    return activeCompanion.triggerRescan(folderId);
   });
 
   ipcMain.handle('syncthing:open-home-dir', async (event) => {
     assertAllowedIpcSender(event);
-    if (!backend) {
+    const activeBackend = sessionController.getBackend();
+    if (!activeBackend) {
       return false;
     }
-    const errText = await shell.openPath(backend.getHomeDir());
+    const errText = await shell.openPath(activeBackend.getHomeDir());
     return errText === '';
   });
 
@@ -195,12 +196,13 @@ void app.whenReady().then(async () => {
     'syncthing:sync-op',
     async (event, payload: { operation?: unknown; inputJson?: unknown }) => {
       assertAllowedIpcSender(event);
-      if (!syncCompanion) {
+      const activeCompanion = sessionController.getSyncCompanion();
+      if (!activeCompanion) {
         throw new Error('SYNCTHING_UNAVAILABLE');
       }
       const operation = typeof payload?.operation === 'string' ? payload.operation : '';
       const inputJson = typeof payload?.inputJson === 'string' ? payload.inputJson : '{}';
-      return dispatchSyncIntegrationOperation(syncCompanion, operation, inputJson);
+      return dispatchSyncIntegrationOperation(activeCompanion, operation, inputJson);
     },
   );
 
@@ -216,14 +218,15 @@ void app.whenReady().then(async () => {
       if ((origin && origin !== renderer.origin) || request.headers.get('sec-fetch-site') === 'cross-site') {
         return new Response(null, { status: 403 });
       }
-      if (!backend) {
+      const activeBackend = sessionController.getBackend();
+      if (!activeBackend) {
         return Response.json(
           { error: 'Embedded Syncthing daemon is not running.' },
           { status: 503 },
         );
       }
       try {
-        return await backend.proxyGuiRequest(url.pathname, url.search, request);
+        return await activeBackend.proxyGuiRequest(url.pathname, url.search, request);
       } catch (error) {
         process.stderr.write(`[syncthing-proxy] ${error instanceof Error ? error.message : String(error)}\n`);
         return Response.json(
@@ -251,55 +254,42 @@ void app.whenReady().then(async () => {
     return new Response(null, { status: 404 });
   });
 
-  await createMainWindow();
+  try {
+    const initialBackend = await sessionController.ensureBackend();
+    await initialBackend.waitForReady();
+  } catch (error) {
+    process.stderr.write(`[syncthing-backend] ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+
+  if (!sessionController.isQuitting()) {
+    await createMainWindow();
+  }
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
+    if (!sessionController.isQuitting() && BrowserWindow.getAllWindows().length === 0) {
       void createMainWindow();
     }
   });
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin' && !resettingRenderer && BrowserWindow.getAllWindows().length === 0) {
+  if (
+    process.platform !== 'darwin'
+    && !sessionController.isResettingRenderer()
+    && BrowserWindow.getAllWindows().length === 0
+  ) {
     app.quit();
   }
 });
 
 app.on('before-quit', (event) => {
-  if (quitting) {
-    return;
-  }
-  quitting = true;
-  const activeBackend = backend;
-  backend = undefined;
-  syncCompanion = undefined;
-  if (activeBackend) {
+  const stopTask = sessionController.beginQuit();
+  if (stopTask) {
     event.preventDefault();
-    void activeBackend.stopAsync().finally(() => {
+    void stopTask.finally(() => {
       app.quit();
     });
   }
 });
-
-// Resets only the renderer's Nimi AI / Integration session (unregistering sync.v1);
-// machine-local app-owned-os-storage syncthing-home and user sync folders remain on this PC.
-function resetAccountScopedRenderer(): void {
-  const windows = BrowserWindow.getAllWindows();
-  if (quitting || windows.length === 0) {
-    return;
-  }
-  resettingRenderer = true;
-  try {
-    for (const win of windows) {
-      win.destroy();
-    }
-    void createMainWindow().catch((error: unknown) => {
-      process.stderr.write(`[nimi-app-session-reset] ${error instanceof Error ? error.message : String(error)}\n`);
-    });
-  } finally {
-    resettingRenderer = false;
-  }
-}
 
 async function createMainWindow(): Promise<void> {
   const renderer = new URL(rendererUrl);

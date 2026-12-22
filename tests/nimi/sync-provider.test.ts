@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { NimiAppScope, NimiAppSessionSnapshot, NimiShellElement } from '@nimiplatform/app-shell';
 import {
+  attachSyncthingIntegrationProvider,
   serveSyncthingIntegrationScope,
   SYNCTHING_SYNC_DISPLAY_NAME,
   SYNCTHING_SYNC_INTEGRATION_ID,
@@ -79,5 +81,88 @@ describe('Syncthing Nimi Integration provider (io.github.nimiplatform.syncthing.
       errorCode: 'SYNCTHING_FOLDER_NOT_FOUND',
     });
     expect(provider.unregisterProvider).toHaveBeenCalledWith({ targetRef: 'target-syncthing-1' });
+  });
+
+  it('stops integration provider on revocation snapshot and keeps it latched across non-explicit signed-out', async () => {
+    const unregisterProvider = vi.fn().mockResolvedValue(undefined);
+    const registerProvider = vi.fn().mockResolvedValue({ targetRef: 'target-rev-1' });
+    let resolvePoll!: (value: { calls: [] }) => void;
+    const pollProvider = vi.fn().mockImplementation(
+      () => new Promise<{ calls: [] }>((resolve) => { resolvePoll = resolve; }),
+    );
+
+    const providerClient = {
+      auth: {},
+      integration: {
+        registerProvider,
+        pollProvider,
+        completeProvider: vi.fn().mockResolvedValue(undefined),
+        unregisterProvider,
+      },
+    };
+    const scopeAbort = new AbortController();
+    const scope1: NimiAppScope = {
+      client: providerClient as unknown as NimiAppScope['client'],
+      features: { modelSettings: true } as NimiAppScope['features'],
+      signal: scopeAbort.signal,
+      viewKey: 'connection-1',
+    };
+
+    const identityAbort = new AbortController();
+    const initialSnap: NimiAppSessionSnapshot = {
+      identity: {
+        status: 'signed-in',
+        user: { displayName: 'Alice' },
+        viewKey: 'identity-1',
+        signal: identityAbort.signal,
+      },
+      runtime: { status: 'connected', scope: scope1 },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: false,
+      webView: null,
+    };
+
+    const shellTarget = Object.assign(new EventTarget(), {
+      snapshot: initialSnap,
+      scope: scope1 as NimiAppScope | null,
+    });
+
+    const detach = attachSyncthingIntegrationProvider({
+      shell: shellTarget as unknown as NimiShellElement,
+      executor: vi.fn().mockResolvedValue({}),
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(registerProvider).toHaveBeenCalledTimes(1);
+
+    // Emit revocation via pendingRevocation on nimi:state-change
+    const revokedSnap: NimiAppSessionSnapshot = {
+      ...initialSnap,
+      pendingRevocation: true,
+    };
+    shellTarget.snapshot = revokedSnap;
+    shellTarget.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot: revokedSnap } }));
+    resolvePoll({ calls: [] });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    expect(unregisterProvider).toHaveBeenCalledWith({ targetRef: 'target-rev-1' });
+
+    // Non-explicit signed-out MUST preserve revocation latch and never re-register.
+    const unexpectedSignedOut: NimiAppSessionSnapshot = {
+      identity: { status: 'signed-out' },
+      runtime: { status: 'disconnected' },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: false,
+      webView: null,
+    };
+    shellTarget.snapshot = unexpectedSignedOut;
+    shellTarget.scope = null;
+    shellTarget.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot: unexpectedSignedOut } }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(registerProvider).toHaveBeenCalledTimes(1);
+    detach();
   });
 });

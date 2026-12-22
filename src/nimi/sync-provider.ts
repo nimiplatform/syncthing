@@ -9,6 +9,10 @@ import {
   type NimiAppIntegrationProvider,
   type NimiIntegrationProviderOperation,
 } from '@nimiplatform/sdk/app';
+import {
+  createSyncthingScopeLifecycleController,
+  type SyncthingScopeLifecycleController,
+} from './shell-lifecycle.js';
 import { getSyncthingHostBridge } from './syncthing-api.js';
 
 export const SYNCTHING_SYNC_INTEGRATION_ID = 'io.github.nimiplatform.syncthing.sync.v1';
@@ -232,6 +236,7 @@ export function attachSyncthingIntegrationProvider(
   let activeController: AbortController | null = null;
   let activeScopeRef: NimiAppScope | null = null;
   let boundShell: NimiShellElement | null = null;
+  let lifecycle: SyncthingScopeLifecycleController | null = null;
 
   const stopCurrent = (): void => {
     activeController?.abort();
@@ -241,6 +246,10 @@ export function attachSyncthingIntegrationProvider(
 
   const startForScope = (scope: NimiAppScope | null | undefined): void => {
     if (disposed) return;
+    if (lifecycle?.getState().revocationLatched) {
+      stopCurrent();
+      return;
+    }
     if (!scope || scope.signal.aborted) {
       stopCurrent();
       return;
@@ -271,21 +280,25 @@ export function attachSyncthingIntegrationProvider(
       });
   };
 
-  const onScopeChange = (event: Event): void => {
-    const detail = (event as CustomEvent<{ scope?: NimiAppScope | null }>).detail;
-    startForScope(detail?.scope ?? null);
-  };
-
-  const onRevoked = (): void => {
-    stopCurrent();
-  };
-
   const bind = (shell: NimiShellElement): void => {
     if (disposed || boundShell === shell) return;
     boundShell = shell;
-    shell.addEventListener('nimi:scope-change', onScopeChange);
-    shell.addEventListener('nimi:revoked', onRevoked);
-    startForScope(shell.scope);
+    lifecycle = createSyncthingScopeLifecycleController(shell, {
+      onConnected: (detail) => {
+        startForScope(detail.scope);
+      },
+      onTransientDisconnect: () => {
+        stopCurrent();
+      },
+      onSignedOut: () => {
+        stopCurrent();
+      },
+      onAccountRevoked: () => {
+        stopCurrent();
+      },
+    });
+    const initial = lifecycle.getState();
+    startForScope(initial.phase === 'connected' && !initial.revocationLatched ? initial.scope : null);
   };
 
   const immediate = options.shell ?? getNimiShell();
@@ -300,10 +313,8 @@ export function attachSyncthingIntegrationProvider(
   return () => {
     disposed = true;
     stopCurrent();
-    if (boundShell) {
-      boundShell.removeEventListener('nimi:scope-change', onScopeChange);
-      boundShell.removeEventListener('nimi:revoked', onRevoked);
-      boundShell = null;
-    }
+    lifecycle?.destroy();
+    lifecycle = null;
+    boundShell = null;
   };
 }

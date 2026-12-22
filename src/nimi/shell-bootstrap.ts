@@ -2,18 +2,20 @@ import { registerNimiShellElements } from '@nimiplatform/app-shell/runtime';
 
 export const SYNCTHING_APP_ID = 'io.github.nimiplatform.syncthing';
 
-export interface NimiScopeChangeDetail {
-  readonly scope: { readonly signal?: AbortSignal } | null;
-  readonly viewKey?: string | null;
-  readonly retained?: boolean;
-  readonly reason?: string;
-}
-
-export interface SyncthingScopeLifecycleHandlers {
-  readonly onConnected?: (detail: NimiScopeChangeDetail) => void;
-  readonly onTransientDisconnect?: (detail: NimiScopeChangeDetail) => void;
-  readonly onAccountRevoked?: (detail: NimiScopeChangeDetail) => void;
-}
+export {
+  attachSyncthingScopeLifecycle,
+  createSyncthingScopeLifecycleController,
+  isNimiRevocationReasonCode,
+  NIMI_REVOCATION_REASON_CODES,
+  resolveUnifiedNimiViewKey,
+  type NimiRevokedDetail,
+  type NimiScopeChangeDetail,
+  type NimiStateChangeDetail,
+  type SyncthingScopeLifecycleController,
+  type SyncthingScopeLifecycleHandlers,
+  type SyncthingScopeLifecyclePhase,
+  type SyncthingScopeLifecycleState,
+} from './shell-lifecycle.js';
 
 let initialized = false;
 
@@ -40,54 +42,4 @@ export function initNimiShellForNativeRenderer(): void {
   }
 
   registerNimiShellElements();
-}
-
-/**
- * Attaches passive lifecycle handling to `<nimi-shell>`.
- * Transient disconnects preserve local `.stignore` drafts and diagnostics output;
- * only genuine sign-out or revocation invokes `onAccountRevoked`.
- */
-export function attachSyncthingScopeLifecycle(
-  shellElement: EventTarget | null,
-  handlers: SyncthingScopeLifecycleHandlers,
-): () => void {
-  if (!shellElement) {
-    return () => undefined;
-  }
-
-  const handleScopeChange = (event: Event): void => {
-    const detail = (event as CustomEvent<NimiScopeChangeDetail>).detail;
-    if (!detail) return;
-
-    if (detail.scope) {
-      handlers.onConnected?.(detail);
-      return;
-    }
-
-    const isGenuineRevocation = detail.retained === false
-      && (detail.reason === 'signed-out' || detail.reason === 'revoked');
-
-    if (isGenuineRevocation) {
-      handlers.onAccountRevoked?.(detail);
-      return;
-    }
-
-    handlers.onTransientDisconnect?.(detail);
-  };
-
-  const handleRevoked = (): void => {
-    handlers.onAccountRevoked?.({
-      scope: null,
-      retained: false,
-      reason: 'revoked',
-    });
-  };
-
-  shellElement.addEventListener('nimi:scope-change', handleScopeChange);
-  shellElement.addEventListener('nimi:revoked', handleRevoked);
-
-  return () => {
-    shellElement.removeEventListener('nimi:scope-change', handleScopeChange);
-    shellElement.removeEventListener('nimi:revoked', handleRevoked);
-  };
 }

@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +8,7 @@ import {
   buildSyncthingArgs,
   buildSyncthingBackendEnv,
   isSandboxProtectedSyncthingPath,
+  selectAvailablePort,
   shouldProxyToSyncthingGui,
   stripSyncthingGuiPrefix,
   SyncthingBackend,
@@ -22,6 +25,88 @@ function isPidAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+function sha256Hex(data: Buffer): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+function buildDeterministicSyntheticBinary(byteLength: number, seed: number): Buffer {
+  const buf = Buffer.allocUnsafe(byteLength);
+  let state = (seed >>> 0) || 1;
+  for (let i = 0; i < byteLength; i += 1) {
+    // Include an explicit 0x00..0xFF ramp at the start so every raw byte value is exercised.
+    if (i < 256) {
+      buf[i] = (i + seed) & 0xff;
+      continue;
+    }
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    buf[i] = (state >>> 24) & 0xff;
+  }
+  return buf;
+}
+
+/**
+ * Generates an isolated Syncthing home strictly inside `os.tmpdir()` and rewrites
+ * `<options>` BEFORE `syncthing serve` ever launches so tests bind strictly to
+ * `tcp://127.0.0.1:<syncPort>` with global discovery, local discovery, relays,
+ * NAT traversal, STUN, crash reporting, and usage reporting completely disabled.
+ */
+async function prepareIsolatedLoopbackHome(
+  binaryPath: string,
+  tempRoot: string,
+  homeDir: string,
+): Promise<{ readonly listenAddr: string; readonly syncPort: number }> {
+  mkdirSync(homeDir, { recursive: true });
+  const syncPort = await selectAvailablePort(0);
+  const listenAddr = `tcp://127.0.0.1:${syncPort}`;
+
+  const gen = spawnSync(
+    binaryPath,
+    ['--home', homeDir, 'generate', '--no-port-probing'],
+    {
+      cwd: homeDir,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: {
+        ...buildSyncthingBackendEnv(),
+        HOME: tempRoot,
+        USERPROFILE: tempRoot,
+      },
+    },
+  );
+  if (gen.status !== 0) {
+    throw gen.error || new Error(`syncthing generate failed (${String(gen.status)}): ${gen.stderr}`);
+  }
+
+  const configXmlPath = path.join(homeDir, 'config.xml');
+  const originalXml = readFileSync(configXmlPath, 'utf8');
+  const isolatedOptionsXml = [
+    '<options>',
+    `        <listenAddress>${listenAddr}</listenAddress>`,
+    '        <globalAnnounceEnabled>false</globalAnnounceEnabled>',
+    '        <localAnnounceEnabled>false</localAnnounceEnabled>',
+    '        <reconnectionIntervalS>1</reconnectionIntervalS>',
+    '        <relaysEnabled>false</relaysEnabled>',
+    '        <startBrowser>false</startBrowser>',
+    '        <natEnabled>false</natEnabled>',
+    '        <urAccepted>-1</urAccepted>',
+    '        <autoUpgradeIntervalH>0</autoUpgradeIntervalH>',
+    '        <crashReportingEnabled>false</crashReportingEnabled>',
+    '        <stunKeepaliveStartS>0</stunKeepaliveStartS>',
+    '        <stunKeepaliveMinS>0</stunKeepaliveMinS>',
+    '        <announceLANAddresses>false</announceLANAddresses>',
+    '    </options>',
+  ].join('\n');
+
+  const withoutDefaultFolders = originalXml.replace(/<folder\b[\s\S]*?<\/folder>/gu, '');
+  if (!/<options>[\s\S]*?<\/options>/u.test(withoutDefaultFolders)) {
+    throw new Error('Generated Syncthing config.xml is missing <options> block.');
+  }
+  const isolatedXml = withoutDefaultFolders.replace(/<options>[\s\S]*?<\/options>/u, isolatedOptionsXml);
+  writeFileSync(configXmlPath, isolatedXml, 'utf8');
+
+  return { listenAddr, syncPort };
 }
 
 describe('Syncthing Electron backend & live pure-Go engine', () => {
@@ -76,7 +161,7 @@ describe('Syncthing Electron backend & live pure-Go engine', () => {
     expect(isSandboxProtectedSyncthingPath('/meta.js')).toBe(false);
   });
 
-  it('boots real syncthing.exe, serves embedded Web GUI & REST API, indexes real files, dispatches sync.v1 operations, persists config.xml + SQLite across restart, and exits cleanly', async () => {
+  it('boots real syncthing.exe in isolated loopback mode, serves embedded Web GUI & REST API, indexes real files, dispatches sync.v1 operations, persists config.xml + SQLite across restart, and exits cleanly', async () => {
     const repoRoot = process.cwd();
     const exeName = process.platform === 'win32' ? 'syncthing.exe' : 'syncthing';
     const binaryPath = path.join(repoRoot, 'dist-electron', 'bin', exeName);
@@ -90,6 +175,8 @@ describe('Syncthing Electron backend & live pure-Go engine', () => {
     mkdirSync(path.join(syncFolderPath, 'cache'), { recursive: true });
     writeFileSync(path.join(syncFolderPath, 'notes.md'), '# Live Syncthing Verification\nHello P2P!\n', 'utf8');
     writeFileSync(path.join(syncFolderPath, 'cache', 'temp.log'), 'disposable cache payload\n', 'utf8');
+
+    const { listenAddr } = await prepareIsolatedLoopbackHome(binaryPath, tempRoot, tempHome);
 
     const backend1 = new SyncthingBackend(repoRoot, tempRoot, false, {
       homeDir: tempHome,
@@ -109,6 +196,14 @@ describe('Syncthing Electron backend & live pure-Go engine', () => {
       expect(info1.port).toBeGreaterThan(0);
       expect(firstPid).toBeGreaterThan(0);
       expect(firstDeviceId).toMatch(/^[A-Z2-7]{7}(?:-[A-Z2-7]{7}){7}$/u);
+
+      // Verify strict loopback-only test isolation (no global discovery, relays, NAT, or LAN broadcasts).
+      const opts1 = await backend1.getConfigOptions();
+      expect(opts1.globalAnnounceEnabled).toBe(false);
+      expect(opts1.localAnnounceEnabled).toBe(false);
+      expect(opts1.relaysEnabled).toBe(false);
+      expect(opts1.natEnabled).toBe(false);
+      expect(opts1.listenAddresses).toEqual([listenAddr]);
 
       // 1. Verify /rest/system/status & /rest/system/version over authenticated loopback.
       const sysStatus = await backend1.getSystemStatus();
@@ -276,18 +371,35 @@ describe('Syncthing Electron backend & live pure-Go engine', () => {
     }
   }, 60_000);
 
-  it('synchronizes a real file peer-to-peer between two live loopback syncthing.exe nodes and terminates both cleanly', async () => {
+  it('synchronizes synthetic files between two controlled loopback-only nodes with byte-for-byte equality and verifies folder pause & resume', async () => {
     const repoRoot = process.cwd();
+    const exeName = process.platform === 'win32' ? 'syncthing.exe' : 'syncthing';
+    const binaryPath = path.join(repoRoot, 'dist-electron', 'bin', exeName);
+    if (!existsSync(binaryPath)) {
+      throw new Error(`Expected compiled Syncthing Go binary at ${binaryPath}`);
+    }
+
     const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'syncthing-nimi-p2p-'));
     const homeA = path.join(tempRoot, 'node-a-home');
     const homeB = path.join(tempRoot, 'node-b-home');
     const folderA = path.join(tempRoot, 'node-a-sync');
     const folderB = path.join(tempRoot, 'node-b-sync');
-    mkdirSync(folderA, { recursive: true });
+    mkdirSync(path.join(folderA, 'nested'), { recursive: true });
     mkdirSync(folderB, { recursive: true });
 
-    const payloadText = 'Verified real pure-Go Syncthing v2.2.0 BEP P2P transfer over loopback!\n';
-    writeFileSync(path.join(folderA, 'p2p-verified.txt'), payloadText, 'utf8');
+    // Synthetic test files strictly inside os.tmpdir(): UTF-8 text + 300 KiB multi-block binary (all byte values 0x00..0xFF).
+    const initialTextBytes = Buffer.from(
+      'Verified controlled loopback Syncthing v2.2.0 BEP sync (UTF-8 + 中文 + emoji ✓)\nLine 2\n',
+      'utf8',
+    );
+    const binaryPayloadBytes = buildDeterministicSyntheticBinary(300 * 1024, 0x5a17c3);
+    writeFileSync(path.join(folderA, 'p2p-verified.txt'), initialTextBytes);
+    writeFileSync(path.join(folderA, 'nested', 'binary-blocks.bin'), binaryPayloadBytes);
+
+    const [isoA, isoB] = await Promise.all([
+      prepareIsolatedLoopbackHome(binaryPath, tempRoot, homeA),
+      prepareIsolatedLoopbackHome(binaryPath, tempRoot, homeB),
+    ]);
 
     const nodeA = new SyncthingBackend(repoRoot, tempRoot, false, {
       homeDir: homeA,
@@ -299,20 +411,17 @@ describe('Syncthing Electron backend & live pure-Go engine', () => {
       preferredPort: 0,
       startupTimeoutMs: 30_000,
     });
+    const companionA = new SyncthingSyncCompanion(nodeA);
+    const companionB = new SyncthingSyncCompanion(nodeB);
 
-    const extractTcpLoopbackAddr = (status: Awaited<ReturnType<SyncthingBackend['getSystemStatus']>>): string => {
-      const services = status.connectionServiceStatus ?? {};
-      for (const [key, value] of Object.entries(services)) {
-        if (key.startsWith('tcp://') && Array.isArray(value.lanAddresses)) {
-          for (const addr of value.lanAddresses) {
-            const match = addr.match(/:(\d+)$/u);
-            if (match?.[1]) {
-              return `tcp://127.0.0.1:${match[1]}`;
-            }
-          }
-        }
-      }
-      throw new Error(`Unable to determine live TCP listen port from connectionServiceStatus: ${JSON.stringify(services)}`);
+    const assertByteEqual = (sourcePath: string, targetPath: string): void => {
+      expect(existsSync(sourcePath)).toBe(true);
+      expect(existsSync(targetPath)).toBe(true);
+      const srcBytes = readFileSync(sourcePath);
+      const dstBytes = readFileSync(targetPath);
+      expect(dstBytes.length).toBe(srcBytes.length);
+      expect(Buffer.compare(srcBytes, dstBytes)).toBe(0);
+      expect(sha256Hex(dstBytes)).toBe(sha256Hex(srcBytes));
     };
 
     try {
@@ -321,31 +430,29 @@ describe('Syncthing Electron backend & live pure-Go engine', () => {
       const pidB = nodeB.getPid();
       expect(infoA.deviceId).not.toBe(infoB.deviceId);
 
-      // Wait briefly until both nodes expose their bound TCP listener port in /rest/system/status.
-      let addrA = '';
-      let addrB = '';
-      const listenDeadline = Date.now() + 10_000;
-      while ((!addrA || !addrB) && Date.now() < listenDeadline) {
-        const [stA, stB] = await Promise.all([nodeA.getSystemStatus(), nodeB.getSystemStatus()]);
-        try {
-          addrA = extractTcpLoopbackAddr(stA);
-          addrB = extractTcpLoopbackAddr(stB);
-        } catch {
-          await new Promise((resolve) => setTimeout(resolve, 200));
-        }
+      // Verify BOTH controlled nodes have global discovery, local discovery, relays, and NAT disabled,
+      // and listen strictly on loopback 127.0.0.1.
+      const [optsA, optsB] = await Promise.all([nodeA.getConfigOptions(), nodeB.getConfigOptions()]);
+      for (const [opts, expectedAddr] of [
+        [optsA, isoA.listenAddr],
+        [optsB, isoB.listenAddr],
+      ] as const) {
+        expect(opts.globalAnnounceEnabled).toBe(false);
+        expect(opts.localAnnounceEnabled).toBe(false);
+        expect(opts.relaysEnabled).toBe(false);
+        expect(opts.natEnabled).toBe(false);
+        expect(opts.listenAddresses).toEqual([expectedAddr]);
       }
-      expect(addrA).toMatch(/^tcp:\/\/127\.0\.0\.1:\d+$/u);
-      expect(addrB).toMatch(/^tcp:\/\/127\.0\.0\.1:\d+$/u);
 
-      // Pair Node A <-> Node B over direct loopback TCP and share folder "p2p-proof".
+      // Pair Node A <-> Node B strictly over explicit loopback TCP addresses and share folder "p2p-proof".
       await Promise.all([
         nodeA.requestRestJson('/rest/config/devices', {
           method: 'POST',
-          body: { deviceID: infoB.deviceId, name: 'Node B', addresses: [addrB] },
+          body: { deviceID: infoB.deviceId, name: 'Node B', addresses: [isoB.listenAddr] },
         }),
         nodeB.requestRestJson('/rest/config/devices', {
           method: 'POST',
-          body: { deviceID: infoA.deviceId, name: 'Node A', addresses: [addrA] },
+          body: { deviceID: infoA.deviceId, name: 'Node A', addresses: [isoA.listenAddr] },
         }),
       ]);
 
@@ -370,16 +477,94 @@ describe('Syncthing Electron backend & live pure-Go engine', () => {
         }),
       ]);
 
-      await nodeA.triggerDbScan('p2p-proof');
+      // Trigger scan via Nimi sync.v1 companion on Node A.
+      await companionA.triggerRescan('p2p-proof');
 
-      const syncedFilePath = path.join(folderB, 'p2p-verified.txt');
+      const syncedTextPath = path.join(folderB, 'p2p-verified.txt');
+      const syncedBinaryPath = path.join(folderB, 'nested', 'binary-blocks.bin');
       const syncDeadline = Date.now() + 30_000;
-      while (!existsSync(syncedFilePath) && Date.now() < syncDeadline) {
+      let statusB = await nodeB.getDbStatus('p2p-proof');
+      while (
+        (
+          !existsSync(syncedTextPath)
+          || !existsSync(syncedBinaryPath)
+          || statusB.state !== 'idle'
+          || (statusB.needFiles ?? 1) !== 0
+          || (statusB.inSyncFiles ?? 0) < 2
+        )
+        && Date.now() < syncDeadline
+      ) {
         await new Promise((resolve) => setTimeout(resolve, 250));
+        statusB = await nodeB.getDbStatus('p2p-proof');
       }
 
-      expect(existsSync(syncedFilePath)).toBe(true);
-      expect(readFileSync(syncedFilePath, 'utf8')).toBe(payloadText);
+      expect(statusB.state).toBe('idle');
+      expect(statusB.needFiles).toBe(0);
+      expect(statusB.inSyncFiles).toBe(2);
+      assertByteEqual(path.join(folderA, 'p2p-verified.txt'), syncedTextPath);
+      assertByteEqual(path.join(folderA, 'nested', 'binary-blocks.bin'), syncedBinaryPath);
+
+      // --- PAUSE VERIFICATION ---
+      // Pause folder "p2p-proof" on Node B while peers remain connected over loopback.
+      await nodeB.setFolderPaused('p2p-proof', true);
+      const pausedStatusB = await companionB.getFolderStatus('p2p-proof');
+      expect(pausedStatusB.paused).toBe(true);
+      expect(pausedStatusB.state).toBe('paused');
+
+      // Mutate an existing file and add a new synthetic binary file on Node A while Node B's folder is paused.
+      const updatedTextBytes = Buffer.from(
+        'Updated payload created while Node B folder was PAUSED — must arrive ONLY after resume!\n',
+        'utf8',
+      );
+      const pausedHoldBytes = buildDeterministicSyntheticBinary(64 * 1024, 0x99f00d);
+      writeFileSync(path.join(folderA, 'p2p-verified.txt'), updatedTextBytes);
+      writeFileSync(path.join(folderA, 'paused-hold.bin'), pausedHoldBytes);
+
+      await nodeA.triggerDbScan('p2p-proof');
+      const scanADeadline = Date.now() + 15_000;
+      let statusA = await nodeA.getDbStatus('p2p-proof');
+      while ((statusA.state !== 'idle' || (statusA.localFiles ?? 0) < 3) && Date.now() < scanADeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        statusA = await nodeA.getDbStatus('p2p-proof');
+      }
+      expect(statusA.state).toBe('idle');
+      expect(statusA.localFiles).toBe(3);
+
+      // Allow a dwell window while paused and confirm Node B does NOT pull changes while paused.
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      const pausedHoldTarget = path.join(folderB, 'paused-hold.bin');
+      expect(existsSync(pausedHoldTarget)).toBe(false);
+      expect(Buffer.compare(readFileSync(syncedTextPath), initialTextBytes)).toBe(0);
+
+      // --- RESUME VERIFICATION ---
+      await nodeB.setFolderPaused('p2p-proof', false);
+      const resumedConfigB = await nodeB.getConfigFolders();
+      expect(resumedConfigB.find((f) => f.id === 'p2p-proof')?.paused).toBe(false);
+
+      const resumeDeadline = Date.now() + 30_000;
+      statusB = await nodeB.getDbStatus('p2p-proof');
+      while (
+        (
+          !existsSync(pausedHoldTarget)
+          || Buffer.compare(readFileSync(syncedTextPath), updatedTextBytes) !== 0
+          || statusB.state !== 'idle'
+          || (statusB.needFiles ?? 1) !== 0
+          || (statusB.inSyncFiles ?? 0) < 3
+        )
+        && Date.now() < resumeDeadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        statusB = await nodeB.getDbStatus('p2p-proof');
+      }
+
+      expect(statusB.state).toBe('idle');
+      expect(statusB.needFiles).toBe(0);
+      expect(statusB.inSyncFiles).toBe(3);
+
+      // Verify exact byte-for-byte equality + SHA-256 across all 3 synthetic files after resume!
+      assertByteEqual(path.join(folderA, 'p2p-verified.txt'), syncedTextPath);
+      assertByteEqual(path.join(folderA, 'nested', 'binary-blocks.bin'), syncedBinaryPath);
+      assertByteEqual(path.join(folderA, 'paused-hold.bin'), pausedHoldTarget);
 
       // Verify clean shutdown of both real syncthing.exe daemons with zero orphans.
       await Promise.all([nodeA.stopAsync(), nodeB.stopAsync()]);
@@ -390,5 +575,5 @@ describe('Syncthing Electron backend & live pure-Go engine', () => {
       await new Promise((resolve) => setTimeout(resolve, 400));
       rmSync(tempRoot, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, 90_000);
 });
