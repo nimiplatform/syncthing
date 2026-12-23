@@ -34,7 +34,7 @@ function resolveBuildStamp() {
   return Number.isFinite(parsed) && parsed > 0 ? String(parsed) : String(Math.floor(Date.now() / 1000));
 }
 
-function latestMtimeMs(targetPath, matcher = null) {
+function latestMtimeMs(targetPath) {
   if (!existsSync(targetPath)) {
     return 0;
   }
@@ -55,40 +55,25 @@ function latestMtimeMs(targetPath, matcher = null) {
     }
     const child = path.join(targetPath, entry.name);
     if (entry.isDirectory()) {
-      latest = Math.max(latest, latestMtimeMs(child, matcher));
-    } else if (!matcher || matcher(entry.name)) {
+      latest = Math.max(latest, latestMtimeMs(child));
+    } else {
       latest = Math.max(latest, statSync(child).mtimeMs);
     }
   }
   return latest;
 }
 
-const isGoSource = (name) => name.endsWith('.go') || name === 'go.mod' || name === 'go.sum' || name.endsWith('.sql');
-
 const guiSourceMtime = latestMtimeMs(guiDir);
 const assetsMtime = existsSync(guiAssetsFile) ? statSync(guiAssetsFile).mtimeMs : 0;
 const needsAssets = forceRebuild || !existsSync(guiAssetsFile) || assetsMtime < guiSourceMtime;
 
-if (!forceRebuild && !needsAssets && existsSync(outBinary)) {
-  const binaryMtime = statSync(outBinary).mtimeMs;
-  const sourceMtime = Math.max(
-    latestMtimeMs(path.join(appRoot, 'go.mod'), isGoSource),
-    latestMtimeMs(path.join(appRoot, 'go.sum'), isGoSource),
-    latestMtimeMs(path.join(appRoot, 'cmd', 'syncthing'), isGoSource),
-    latestMtimeMs(path.join(appRoot, 'internal'), isGoSource),
-    latestMtimeMs(path.join(appRoot, 'lib'), isGoSource),
-    latestMtimeMs(path.join(appRoot, 'proto'), isGoSource),
-    assetsMtime,
-  );
-  if (binaryMtime >= sourceMtime) {
-    process.stdout.write(`[syncthing] Pure-Go backend binary up-to-date: ${outBinary}\n`);
-    process.exit(0);
-  }
+// Go's build cache accounts for linker inputs such as the package version and commit stamp.
+const { version } = JSON.parse(readFileSync(path.join(appRoot, 'package.json'), 'utf8'));
+if (typeof version !== 'string' || !version) {
+  throw new Error('The Syncthing backend requires a version in package.json.');
 }
 
 mkdirSync(outDir, { recursive: true });
-const pkg = JSON.parse(readFileSync(path.join(appRoot, 'package.json'), 'utf8'));
-const version = typeof pkg.version === 'string' && pkg.version ? pkg.version : '2.2.0';
 const buildStamp = resolveBuildStamp();
 const goBin = resolveGoExecutable();
 

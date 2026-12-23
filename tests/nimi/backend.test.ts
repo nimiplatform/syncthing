@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import appPackage from '../../package.json' with { type: 'json' };
 import {
   buildSyncthingArgs,
   buildSyncthingBackendEnv,
@@ -210,7 +211,8 @@ describe('Syncthing Electron backend & live pure-Go engine', () => {
       expect(sysStatus.myID).toBe(firstDeviceId);
 
       const sysVersion = await backend1.getSystemVersion();
-      expect(sysVersion.version).toContain('2.2.0');
+      expect(sysVersion.version).toBe(`v${appPackage.version}`);
+      expect(info1.version).toBe(sysVersion.version);
       expect(sysVersion.extra).toBe('nimi');
 
       // 2. Verify unauthenticated direct /rest/system/status without X-API-Key is rejected.
@@ -285,6 +287,7 @@ describe('Syncthing Electron backend & live pure-Go engine', () => {
         '{}',
       )) as { deviceId: string; version: string; folders: Array<{ id: string; label: string; localFiles: number; state: string }> };
       expect(listed.deviceId).toBe(firstDeviceId);
+      expect(listed.version).toBe(sysVersion.version);
       expect(listed.folders.length).toBe(1);
       expect(listed.folders[0]?.id).toBe('nimi-notes');
       expect(listed.folders[0]?.localFiles).toBe(1);
@@ -389,7 +392,7 @@ describe('Syncthing Electron backend & live pure-Go engine', () => {
 
     // Synthetic test files strictly inside os.tmpdir(): UTF-8 text + 300 KiB multi-block binary (all byte values 0x00..0xFF).
     const initialTextBytes = Buffer.from(
-      'Verified controlled loopback Syncthing v2.2.0 BEP sync (UTF-8 + 中文 + emoji ✓)\nLine 2\n',
+      `Verified controlled loopback Syncthing v${appPackage.version} BEP sync (UTF-8 + 中文 + emoji ✓)\nLine 2\n`,
       'utf8',
     );
     const binaryPayloadBytes = buildDeterministicSyntheticBinary(300 * 1024, 0x5a17c3);

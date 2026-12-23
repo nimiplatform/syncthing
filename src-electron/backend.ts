@@ -323,23 +323,17 @@ async function waitForSyncthingReady(
       if (statusRes.status === 200) {
         const statusJson = (await statusRes.json()) as Partial<SyncthingSystemStatus>;
         if (typeof statusJson.myID === 'string' && statusJson.myID.length > 0) {
-          let version = 'v2.2.0';
-          try {
-            const verRes = await fetch(versionUrl, {
-              method: 'GET',
-              headers: { 'X-API-Key': apiKey, Accept: 'application/json' },
-              signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
-            });
-            if (verRes.ok) {
-              const verJson = (await verRes.json()) as Partial<SyncthingSystemVersion>;
-              if (typeof verJson.version === 'string' && verJson.version) {
-                version = verJson.version;
-              }
+          const verRes = await fetch(versionUrl, {
+            method: 'GET',
+            headers: { 'X-API-Key': apiKey, Accept: 'application/json' },
+            signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
+          });
+          if (verRes.ok) {
+            const verJson = (await verRes.json()) as Partial<SyncthingSystemVersion>;
+            if (typeof verJson.version === 'string' && verJson.version) {
+              return { deviceId: statusJson.myID, version: verJson.version };
             }
-          } catch {
-            // Keep default fallback version if version endpoint briefly raced.
           }
-          return { deviceId: statusJson.myID, version };
         }
       }
     } catch {

@@ -72,7 +72,7 @@ if (process.platform === 'win32') {
 }
 
 const chromeHost = createNimiElectronAppChromeHost({
-  metadata: { name: 'Syncthing', version: '2.2.0' },
+  metadata: { name: 'Syncthing', version: app.getVersion() },
   allowedRendererUrls,
   app,
   titleBarStyle: 'native',
