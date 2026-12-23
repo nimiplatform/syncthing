@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { app, BrowserWindow, ipcMain, Menu, net, protocol, session, shell, webContents } from 'electron';
 import { configureNimiElectronAppHostProfile } from '@nimiplatform/kit/shell/electron/host-profile';
@@ -38,6 +38,8 @@ const IS_PRODUCTION_BUNDLE = typeof __NIMI_ELECTRON_PRODUCTION__ !== 'undefined'
   && __NIMI_ELECTRON_PRODUCTION__;
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(currentDir, '..');
+// Home launches the development main script directly, so Electron's version can be the host's.
+const { version: appVersion } = JSON.parse(readFileSync(path.join(appRoot, 'package.json'), 'utf8'));
 const appIconPath = path.join(
   currentDir,
   process.platform === 'win32'
@@ -72,7 +74,7 @@ if (process.platform === 'win32') {
 }
 
 const chromeHost = createNimiElectronAppChromeHost({
-  metadata: { name: 'Syncthing', version: app.getVersion() },
+  metadata: { name: 'Syncthing', version: appVersion },
   allowedRendererUrls,
   app,
   titleBarStyle: 'native',
